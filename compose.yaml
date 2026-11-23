@@ -1,0 +1,27 @@
+services:
+  # Compose keyword: the list of containers in this project
+  db:
+    # Your name for this service; also its hostname on the project network
+    image: postgres:18
+    # Compose keyword: which image (name:tag) to run
+    environment:
+      # Compose keyword: environment variables passed into the container
+      POSTGRES_PASSWORD: secret
+      # Image's variable: Postgres uses this as the superuser password
+      POSTGRES_DB: tracker
+      # Image's variable: Postgres creates this database on first start
+    ports:
+      # Compose keyword: publish ports to your laptop
+      - "127.0.0.1:5433:5432"
+      # host IP : host port : container port (localhost only)
+    volumes:
+      # Compose keyword: what to mount into the container
+      - pgdata:/var/lib/postgresql
+      # Named volume "pgdata" at Postgres 18's data folder; survives container removal
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+      # Bind mount: your db/init folder, run once on an empty volume; ro = read-only
+
+volumes:
+  # Compose keyword (top level): declare named volumes
+  pgdata:
+  # Your name; Compose creates it as tx_tracker_pgdata (project prefix)
