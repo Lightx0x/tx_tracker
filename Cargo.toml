@@ -1,0 +1,11 @@
+[package]
+name = "tx_tracker"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+futures-util = "0.3.34"
+solana-commitment-config = "3.1.1"
+solana-pubsub-client = "4.4.1"
+solana-rpc-client-api = "4.4.1"
+tokio = { version = "1.54.1", features = ["full"] }
