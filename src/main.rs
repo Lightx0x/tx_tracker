@@ -15,39 +15,49 @@ use std::str::FromStr;
 const DATABASE_URL: &str = "postgres://postgres:secret@127.0.0.1:5433/tracker";
 const WS_URL: &str = "wss://api.devnet.solana.com";
 const RPC_URL: &str = "https://api.devnet.solana.com";
-const WATCHED_ATAS: &[&str] = &[
-    "CmgLzDskHpzYkfBQ39ttoRzjpL3xoM8CjWJzf4ysSyjm",
-    "HmAqmAiqxxTYgMRfaEQwM6Ae4uexLFnRsC6sZWGaEVKc",
-];
+// const WATCHED_ATAS: &[&str] = &[
+//     "CmgLzDskHpzYkfBQ39ttoRzjpL3xoM8CjWJzf4ysSyjm",
+//     "HmAqmAiqxxTYgMRfaEQwM6Ae4uexLFnRsC6sZWGaEVKc",
+// ];
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = PubsubClient::new(WS_URL).await?;
     let rpc = RpcClient::new(RPC_URL.to_string());
     let db = sqlx::PgPool::connect(DATABASE_URL).await?;
-    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM watched_wallets")
-        .fetch_one(&db)
-        .await?;
-    println!("connected to postgres, {count} watched wallet");
+    let watched_atas: Vec<(String,)> = sqlx::query_as(
+        "
+        SELECT token_account FROM watched_wallets
+        ",
+    )
+    .fetch_all(&db)
+    .await?;
+
+    println!(
+        "connected to postgres, {} watched wallet",
+        watched_atas.len()
+    );
 
     let mut streams = Vec::new();
 
-    for ata in WATCHED_ATAS {
-        let filter = RpcTransactionLogsFilter::Mentions(vec![ata.to_string()]);
+    for (ata,) in watched_atas {
+        let filter = RpcTransactionLogsFilter::Mentions(vec![ata.clone()]);
         let config = RpcTransactionLogsConfig {
             commitment: Some(CommitmentConfig::finalized()),
         };
         let (stream, _unsubscribe) = client.logs_subscribe(filter, config).await?;
-        streams.push(stream.map(move |update| (*ata, update)));
-        println!("subscribed to {ata}");
+        let ata_clone = ata.clone();
+
+        streams.push(stream.map(move |update| (ata_clone.clone(), update)));
+        println!("subscribed to {}", &ata);
     }
 
     println!("waiting...");
     let mut all = select_all(streams);
     while let Some((ata, update)) = all.next().await {
         println!(
-            "[{ata}] slot {} sig {} err {:?}",
-            update.context.slot, update.value.signature, update.value.err
+            "[{}] slot {} sig {} err {:?}",
+            ata, update.context.slot, update.value.signature, update.value.err
         );
 
         let sig = Signature::from_str(&update.value.signature)?;
@@ -81,8 +91,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             continue;
         };
 
-        let Some(m) = token_movement(&tx, ata) else {
-            println!("  could not compute change for {ata}");
+        let Some(m) = token_movement(&tx, &ata) else {
+            println!("  could not compute change for {}", ata);
             continue;
         };
 
@@ -98,7 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .bind(meta.err.is_none())
         .execute(&mut *dbtx)
         .await?;
-        println!("  change for {ata}: {}", m.amount_change);
+        println!("  change for {}: {}", ata, m.amount_change);
 
         sqlx::query(
             "INSERT INTO token_movements (signature, token_account, owner, mint, amount_change)
