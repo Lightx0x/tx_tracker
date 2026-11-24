@@ -11,4 +11,5 @@ solana-rpc-client = "4.4.1"
 solana-rpc-client-api = "4.4.1"
 solana-signature = "3.6.0"
 solana-transaction-status-client-types = "4.4.1"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres"] }
 tokio = { version = "1.54.1", features = ["full"] }

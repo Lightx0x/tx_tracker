@@ -12,6 +12,7 @@ use solana_transaction_status_client_types::{
 };
 use std::str::FromStr;
 
+const DATABASE_URL: &str = "postgres://postgres:secret@127.0.0.1:5433/tracker";
 const WS_URL: &str = "wss://api.devnet.solana.com";
 const RPC_URL: &str = "https://api.devnet.solana.com";
 const WATCHED_ATAS: &[&str] = &[
@@ -23,6 +24,11 @@ const WATCHED_ATAS: &[&str] = &[
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = PubsubClient::new(WS_URL).await?;
     let rpc = RpcClient::new(RPC_URL.to_string());
+    let db = sqlx::PgPool::connect(DATABASE_URL).await?;
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM watched_wallets")
+        .fetch_one(&db)
+        .await?;
+    println!("connected to postgres, {count} watched wallet");
 
     let mut streams = Vec::new();
 
@@ -70,42 +76,85 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             continue;
         };
 
-        match token_delta(&tx, ata) {
-            Some(delta) => println!("  change for {ata}: {delta}"),
-            None => println!("  could not compute change for {ata}"),
-        }
+        let Some(meta) = tx.transaction.meta.as_ref() else {
+            println!("  no meta for {sig}");
+            continue;
+        };
+
+        let Some(m) = token_movement(&tx, ata) else {
+            println!("  could not compute change for {ata}");
+            continue;
+        };
+
+        let mut dbtx = db.begin().await?;
+        sqlx::query(
+            "INSERT INTO transactions (signature, slot, fee, success)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (signature) DO NOTHING",
+        )
+        .bind(sig.to_string())
+        .bind(tx.slot as i64)
+        .bind(meta.fee as i64)
+        .bind(meta.err.is_none())
+        .execute(&mut *dbtx)
+        .await?;
+        println!("  change for {ata}: {}", m.amount_change);
+
+        sqlx::query(
+            "INSERT INTO token_movements (signature, token_account, owner, mint, amount_change)
+            VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (signature, token_account) DO NOTHING",
+        )
+        .bind(sig.to_string())
+        .bind(ata)
+        .bind(&m.owner)
+        .bind(&m.mint)
+        .bind(&m.amount_change)
+        .execute(&mut *dbtx)
+        .await?;
+        dbtx.commit().await?;
     }
 
     Ok(())
 }
 
-fn token_delta(tx: &EncodedConfirmedTransactionWithStatusMeta, ata: &str) -> Option<i64> {
-    // 1. the account list
+struct Movement {
+    owner: String,
+    mint: String,
+    amount_change: i64,
+}
+
+fn token_movement(tx: &EncodedConfirmedTransactionWithStatusMeta, ata: &str) -> Option<Movement> {
     let EncodedTransaction::Json(ui_tx) = &tx.transaction.transaction else {
         return None;
     };
-
     let UiMessage::Raw(msg) = &ui_tx.message else {
         return None;
     };
-
-    // 2. position of our ATA in it
     let index = msg.account_keys.iter().position(|key| key == ata)? as u8;
 
-    // 3. both balance lists
     let meta = tx.transaction.meta.as_ref()?;
     let OptionSerializer::Some(pre) = &meta.pre_token_balances else {
         return None;
     };
-
     let OptionSerializer::Some(post) = &meta.post_token_balances else {
         return None;
     };
 
-    // 4. post - pre (missing = 0)
-    let pre_amount = amount_at(pre, index);
-    let post_amount = amount_at(post, index);
-    Some(post_amount - pre_amount)
+    // owner + mint: from whichever entry exists (post, else pre)
+    let entry = post
+        .iter()
+        .chain(pre.iter())
+        .find(|b| b.account_index == index)?;
+    let OptionSerializer::Some(owner) = &entry.owner else {
+        return None;
+    };
+
+    Some(Movement {
+        owner: owner.clone(),
+        mint: entry.mint.clone(),
+        amount_change: amount_at(post, index) - amount_at(pre, index),
+    })
 }
 
 fn amount_at(balances: &[UiTransactionTokenBalance], index: u8) -> i64 {
