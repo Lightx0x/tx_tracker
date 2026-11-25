@@ -6,7 +6,7 @@ services:
     # Compose keyword: which image (name:tag) to run
     environment:
       # Compose keyword: environment variables passed into the container
-      POSTGRES_PASSWORD: secret
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       # Image's variable: Postgres uses this as the superuser password
       POSTGRES_DB: tracker
       # Image's variable: Postgres creates this database on first start

@@ -12,7 +12,6 @@ use solana_transaction_status_client_types::{
 };
 use std::str::FromStr;
 
-const DATABASE_URL: &str = "postgres://postgres:secret@127.0.0.1:5433/tracker";
 const WS_URL: &str = "wss://api.devnet.solana.com";
 const RPC_URL: &str = "https://api.devnet.solana.com";
 // const WATCHED_ATAS: &[&str] = &[
@@ -22,9 +21,11 @@ const RPC_URL: &str = "https://api.devnet.solana.com";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    dotenvy::dotenv().ok();
+    let database_url = std::env::var("DATABASE_URL")?;
     let client = PubsubClient::new(WS_URL).await?;
     let rpc = RpcClient::new(RPC_URL.to_string());
-    let db = sqlx::PgPool::connect(DATABASE_URL).await?;
+    let db = sqlx::PgPool::connect(&database_url).await?;
     let watched_atas: Vec<(String,)> = sqlx::query_as(
         "
         SELECT token_account FROM watched_wallets

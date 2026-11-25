@@ -4175,6 +4175,7 @@ dependencies = [
 name = "tx_tracker"
 version = "0.1.0"
 dependencies = [
+ "dotenvy",
  "futures-util",
  "solana-commitment-config",
  "solana-pubsub-client",
