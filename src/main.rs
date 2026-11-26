@@ -23,7 +23,6 @@ const RPC_URL: &str = "https://api.devnet.solana.com";
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     dotenvy::dotenv().ok();
     let database_url = std::env::var("DATABASE_URL")?;
-    let client = PubsubClient::new(WS_URL).await?;
     let rpc = RpcClient::new(RPC_URL.to_string());
     let db = sqlx::PgPool::connect(&database_url).await?;
     let watched_atas: Vec<(String,)> = sqlx::query_as(
@@ -39,94 +38,62 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         watched_atas.len()
     );
 
-    let mut streams = Vec::new();
+    let mut backoff = 1;
 
-    for (ata,) in watched_atas {
-        let filter = RpcTransactionLogsFilter::Mentions(vec![ata.clone()]);
-        let config = RpcTransactionLogsConfig {
-            commitment: Some(CommitmentConfig::finalized()),
+    loop {
+        let client = match PubsubClient::new(WS_URL).await {
+            Ok(c) => c,
+            Err(e) => {
+                println!("connect failed: {e}, retrying in {backoff}s");
+                tokio::time::sleep(std::time::Duration::from_secs(backoff)).await;
+                backoff = (backoff * 2).min(60);
+                continue;
+            }
         };
-        let (stream, _unsubscribe) = client.logs_subscribe(filter, config).await?;
-        let ata_clone = ata.clone();
+        backoff = 1;
 
-        streams.push(stream.map(move |update| (ata_clone.clone(), update)));
-        println!("subscribed to {}", &ata);
-    }
+        let mut streams = Vec::new();
+        for (ata,) in &watched_atas {
+            let filter = RpcTransactionLogsFilter::Mentions(vec![ata.clone()]);
+            let config = RpcTransactionLogsConfig {
+                commitment: Some(CommitmentConfig::finalized()),
+            };
+            let (stream, _unsubscribe) = client.logs_subscribe(filter, config).await?;
+            let ata_clone = ata.clone();
 
-    println!("waiting...");
-    let mut all = select_all(streams);
-    while let Some((ata, update)) = all.next().await {
-        println!(
-            "[{}] slot {} sig {} err {:?}",
-            ata, update.context.slot, update.value.signature, update.value.err
-        );
+            streams.push(stream.map(move |update| (ata_clone.clone(), update)));
+            println!("subscribed to {}", &ata);
+        }
 
-        let sig = Signature::from_str(&update.value.signature)?;
-        let tx_config = RpcTransactionConfig {
-            encoding: Some(UiTransactionEncoding::Json),
-            commitment: Some(CommitmentConfig::finalized()),
-            max_supported_transaction_version: Some(0),
-            min_context_slot: None,
-        };
+        for (ata,) in &watched_atas {
+            catch_up(&rpc, &db, &ata).await?;
+        }
 
-        let mut fetched = None;
-        for attempt in 1..=5 {
-            match rpc.get_transaction_with_config(&sig, tx_config).await {
-                Ok(tx) => {
-                    fetched = Some(tx);
-                    break;
+        println!("waiting...");
+        let mut all = select_all(streams);
+        loop {
+            match tokio::time::timeout(std::time::Duration::from_secs(60), all.next()).await {
+                Ok(Some((ata, update))) => {
+                    println!(
+                        "[{}] slot {} sig {} err {:?}",
+                        ata, update.context.slot, update.value.signature, update.value.err
+                    );
+
+                    let sig = Signature::from_str(&update.value.signature)?;
+
+                    process_signature(&rpc, &db, &sig, &ata).await?;
                 }
-                Err(e) => {
-                    println!("  attempt {attempt} failed: {e}");
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                Ok(None) => {
+                    println!("stream ended");
+                    break; // → outer loop reconnects
+                }
+                Err(_) => {
+                    println!("no activity for 60s, reconnecting");
+                    break; // → outer loop reconnects
                 }
             }
         }
-        let Some(tx) = fetched else {
-            println!("  gave up on {sig}");
-            continue;
-        };
-
-        let Some(meta) = tx.transaction.meta.as_ref() else {
-            println!("  no meta for {sig}");
-            continue;
-        };
-
-        let Some(m) = token_movement(&tx, &ata) else {
-            println!("  could not compute change for {}", ata);
-            continue;
-        };
-
-        let mut dbtx = db.begin().await?;
-        sqlx::query(
-            "INSERT INTO transactions (signature, slot, fee, success)
-            VALUES ($1, $2, $3, $4)
-            ON CONFLICT (signature) DO NOTHING",
-        )
-        .bind(sig.to_string())
-        .bind(tx.slot as i64)
-        .bind(meta.fee as i64)
-        .bind(meta.err.is_none())
-        .execute(&mut *dbtx)
-        .await?;
-        println!("  change for {}: {}", ata, m.amount_change);
-
-        sqlx::query(
-            "INSERT INTO token_movements (signature, token_account, owner, mint, amount_change)
-            VALUES ($1, $2, $3, $4, $5)
-            ON CONFLICT (signature, token_account) DO NOTHING",
-        )
-        .bind(sig.to_string())
-        .bind(ata)
-        .bind(&m.owner)
-        .bind(&m.mint)
-        .bind(&m.amount_change)
-        .execute(&mut *dbtx)
-        .await?;
-        dbtx.commit().await?;
     }
-
-    Ok(())
 }
 
 struct Movement {
@@ -174,4 +141,119 @@ fn amount_at(balances: &[UiTransactionTokenBalance], index: u8) -> i64 {
         .find(|b| b.account_index == index)
         .and_then(|b| b.ui_token_amount.amount.parse().ok())
         .unwrap_or(0)
+}
+
+async fn process_signature(
+    rpc: &RpcClient,
+    db: &sqlx::PgPool,
+    sig: &Signature,
+    ata: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tx_config = RpcTransactionConfig {
+        encoding: Some(UiTransactionEncoding::Json),
+        commitment: Some(CommitmentConfig::finalized()),
+        max_supported_transaction_version: Some(0),
+        min_context_slot: None,
+    };
+
+    let mut fetched = None;
+    for attempt in 1..=5 {
+        match rpc.get_transaction_with_config(&sig, tx_config).await {
+            Ok(tx) => {
+                fetched = Some(tx);
+                break;
+            }
+            Err(e) => {
+                println!("  attempt {attempt} failed: {e}");
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+        }
+    }
+    let Some(tx) = fetched else {
+        println!("  gave up on {sig}");
+        return Ok(());
+    };
+
+    let Some(meta) = tx.transaction.meta.as_ref() else {
+        println!("  no meta for {sig}");
+        return Ok(());
+    };
+
+    let Some(m) = token_movement(&tx, &ata) else {
+        println!("  could not compute change for {}", ata);
+        return Ok(());
+    };
+
+    let mut dbtx = db.begin().await?;
+    sqlx::query(
+        "INSERT INTO transactions (signature, slot, fee, success)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (signature) DO NOTHING",
+    )
+    .bind(sig.to_string())
+    .bind(tx.slot as i64)
+    .bind(meta.fee as i64)
+    .bind(meta.err.is_none())
+    .execute(&mut *dbtx)
+    .await?;
+    println!("  change for {}: {}", ata, m.amount_change);
+
+    sqlx::query(
+        "INSERT INTO token_movements (signature, token_account, owner, mint, amount_change)
+            VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (signature, token_account) DO NOTHING",
+    )
+    .bind(sig.to_string())
+    .bind(ata)
+    .bind(&m.owner)
+    .bind(&m.mint)
+    .bind(&m.amount_change)
+    .execute(&mut *dbtx)
+    .await?;
+    dbtx.commit().await?;
+
+    Ok(())
+}
+
+async fn catch_up(
+    rpc: &RpcClient,
+    db: &sqlx::PgPool,
+    ata: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // last saved signature for this ATA (None if we've never seen it)
+    let last_signature: Option<String> = sqlx::query_scalar(
+        "SELECT m.signature FROM token_movements m
+         JOIN transactions t ON t.signature = m.signature
+         WHERE m.token_account = $1
+         ORDER BY t.slot DESC
+         LIMIT 1",
+    )
+    .bind(ata)
+    .fetch_optional(db)
+    .await?;
+
+    let Some(last) = last_signature else {
+        println!("  no history for {ata}, skipping catch-up");
+        return Ok(());
+    };
+
+    // list every signature newer than `last`
+    let config = solana_rpc_client::rpc_client::GetConfirmedSignaturesForAddress2Config {
+        before: None,
+        until: Some(Signature::from_str(&last)?),
+        limit: None,
+        commitment: Some(CommitmentConfig::finalized()),
+    };
+    let address = solana_pubkey::Pubkey::from_str(ata)?;
+    let missed = rpc
+        .get_signatures_for_address_with_config(&address, config)
+        .await?;
+    println!("  catch-up {ata}: {} missed", missed.len());
+
+    // process them oldest first
+    for status in missed.iter().rev() {
+        let sig = Signature::from_str(&status.signature)?;
+        process_signature(rpc, db, &sig, ata).await?;
+    }
+    Ok(())
 }

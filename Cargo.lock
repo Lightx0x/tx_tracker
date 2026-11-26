@@ -4178,6 +4178,7 @@ dependencies = [
  "dotenvy",
  "futures-util",
  "solana-commitment-config",
+ "solana-pubkey 4.4.0",
  "solana-pubsub-client",
  "solana-rpc-client",
  "solana-rpc-client-api",
