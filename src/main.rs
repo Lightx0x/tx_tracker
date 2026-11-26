@@ -70,27 +70,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         println!("waiting...");
+
+        let (mut slots, _slot_unsub) = client.slot_subscribe().await?;
         let mut all = select_all(streams);
         loop {
-            match tokio::time::timeout(std::time::Duration::from_secs(60), all.next()).await {
-                Ok(Some((ata, update))) => {
-                    println!(
-                        "[{}] slot {} sig {} err {:?}",
-                        ata, update.context.slot, update.value.signature, update.value.err
-                    );
+            tokio::select! {
+                item = all.next() => match item {
+                    Some((ata, update)) => {
+                        println!(
+                            "[{}] slot {} sig {} err {:?}",
+                            ata, update.context.slot, update.value.signature, update.value.err
+                        );
 
-                    let sig = Signature::from_str(&update.value.signature)?;
+                        let sig = Signature::from_str(&update.value.signature)?;
 
-                    process_signature(&rpc, &db, &sig, &ata).await?;
-                }
-                Ok(None) => {
-                    println!("stream ended");
-                    break; // → outer loop reconnects
-                }
-                Err(_) => {
-                    println!("no activity for 60s, reconnecting");
-                    break; // → outer loop reconnects
-                }
+                        process_signature(&rpc, &db, &sig, &ata).await?;
+                    },
+                    None => { println!("stream ended"); break; }
+                },
+                tick = tokio::time::timeout
+                    (std::time::Duration::from_secs(10), slots.next()) => match tick {
+                    Ok(Some(_)) => {}                       // heartbeat: alive, keep going
+                    _ => { println!("no slot for 10s, connection dead, reconnecting"); break; }
+                },
             }
         }
     }
