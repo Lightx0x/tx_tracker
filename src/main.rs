@@ -26,6 +26,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let database_url = std::env::var("DATABASE_URL")?;
     let rpc = RpcClient::new(RPC_URL.to_string());
     let db = sqlx::PgPool::connect(&database_url).await?;
+    let app = axum::Router::new()
+        .route("/wallets/{ata}/movements", axum::routing::get(movements))
+        .with_state(db.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    println!("api on http://127.0.0.1:3000");
+
     let watched_atas: Vec<(String,)> = sqlx::query_as(
         "
         SELECT token_account FROM watched_wallets
@@ -101,6 +108,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+}
+
+#[derive(serde::Serialize, sqlx::FromRow)]
+struct MovementRow {
+    signature: String,
+    slot: i64,
+    amount_change: i64,
+    success: bool,
+}
+
+async fn movements(
+    axum::extract::State(db): axum::extract::State<sqlx::PgPool>,
+    axum::extract::Path(ata): axum::extract::Path<String>,
+) -> Result<axum::Json<Vec<MovementRow>>, axum::http::StatusCode> {
+    let rows = sqlx::query_as::<_, MovementRow>(
+        "SELECT m.signature, t.slot, m.amount_change, t.success
+         FROM token_movements m
+         JOIN transactions t ON t.signature = m.signature
+         WHERE m.token_account = $1
+         ORDER BY t.slot DESC
+         LIMIT 50",
+    )
+    .bind(ata)
+    .fetch_all(&db)
+    .await
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(axum::Json(rows))
 }
 
 struct Movement {

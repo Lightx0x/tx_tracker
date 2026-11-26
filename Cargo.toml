@@ -4,8 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+axum = "0.8.9"
 dotenvy = "0.15.7"
 futures-util = "0.3.34"
+serde = { version = "1.0.229", features = ["derive"] }
 solana-commitment-config = "3.1.1"
 solana-pubkey = "4.4.0"
 solana-pubsub-client = "4.4.1"
@@ -13,5 +15,5 @@ solana-rpc-client = "4.4.1"
 solana-rpc-client-api = "4.4.1"
 solana-signature = "3.6.0"
 solana-transaction-status-client-types = "4.4.1"
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "macros"] }
 tokio = { version = "1.54.1", features = ["full"] }
