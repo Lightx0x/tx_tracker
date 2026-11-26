@@ -10,6 +10,7 @@ use solana_transaction_status_client_types::{
     EncodedConfirmedTransactionWithStatusMeta, EncodedTransaction, UiMessage,
     UiTransactionEncoding, UiTransactionTokenBalance, option_serializer::OptionSerializer,
 };
+use std::collections::HashSet;
 use std::str::FromStr;
 
 const WS_URL: &str = "wss://api.devnet.solana.com";
@@ -39,6 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let mut backoff = 1;
+    let mut seen: HashSet<(String, String)> = HashSet::new();
 
     loop {
         let client = match PubsubClient::new(WS_URL).await {
@@ -77,6 +79,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tokio::select! {
                 item = all.next() => match item {
                     Some((ata, update)) => {
+                        if !seen.insert((update.value.signature.clone(), ata.clone())) {
+                            continue;
+                        }
                         println!(
                             "[{}] slot {} sig {} err {:?}",
                             ata, update.context.slot, update.value.signature, update.value.err
