@@ -82,8 +82,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let (mut slots, _slot_unsub) = client.slot_subscribe().await?;
         let mut all = select_all(streams);
+        let period = std::time::Duration::from_secs(600);
+        let mut sweep = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
         loop {
             tokio::select! {
+                _ = sweep.tick() => {
+                    for (ata,) in &watched_atas {
+                        catch_up(&rpc, &db, ata).await?;
+                    }
+                },
                 item = all.next() => match item {
                     Some((ata, update)) => {
                         if !seen.insert((update.value.signature.clone(), ata.clone())) {
