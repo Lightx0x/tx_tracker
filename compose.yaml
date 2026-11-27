@@ -7,7 +7,7 @@ services:
     environment:
       # Compose keyword: environment variables passed into the container
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      # Image's variable: Postgres uses this as the superuser password
+      # Image's variable: Postgres uses this as the superuser password (value read from .env)
       POSTGRES_DB: tracker
       # Image's variable: Postgres creates this database on first start
     ports:
@@ -20,6 +20,37 @@ services:
       # Named volume "pgdata" at Postgres 18's data folder; survives container removal
       - ./db/init:/docker-entrypoint-initdb.d:ro
       # Bind mount: your db/init folder, run once on an empty volume; ro = read-only
+    healthcheck:
+      # Compose keyword: how Docker checks this container is actually ready
+      test: ["CMD-SHELL", "pg_isready -U postgres -d tracker"]
+      # Command run inside the container; exit 0 = healthy (Postgres accepting connections)
+      interval: 5s
+      # How often to run the check
+      timeout: 3s
+      # How long one check may take before it counts as failed
+      retries: 10
+      # Failed checks in a row before the container is marked unhealthy
+
+  tracker:
+    # Your name for this service; also its hostname on the project network
+    build: .
+    # Compose keyword: build the image from the Dockerfile in this folder (instead of pulling one)
+    environment:
+      # Compose keyword: environment variables passed into the container
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/tracker
+      # Your app's variable: reaches Postgres by service name "db" on its internal port 5432
+    ports:
+      # Compose keyword: publish ports to your laptop
+      - "127.0.0.1:3000:3000"
+      # host IP : host port : container port; the API binds 0.0.0.0:3000 inside (BIND_ADDR in the Dockerfile)
+    depends_on:
+      # Compose keyword: start order between services
+      db:
+        # The service to wait for
+        condition: service_healthy
+        # Wait until db's healthcheck passes, not just until it has started
+    restart: unless-stopped
+    # Compose keyword: restart the container if it crashes, unless you stopped it yourself
 
 volumes:
   # Compose keyword (top level): declare named volumes
