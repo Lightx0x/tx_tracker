@@ -13,8 +13,8 @@ use solana_transaction_status_client_types::{
 use std::collections::HashSet;
 use std::str::FromStr;
 
-const WS_URL: &str = "wss://api.devnet.solana.com";
-const RPC_URL: &str = "https://api.devnet.solana.com";
+// const WS_URL: &str = "wss://api.devnet.solana.com";
+// const RPC_URL: &str = "https://api.devnet.solana.com";
 // const WATCHED_ATAS: &[&str] = &[
 //     "CmgLzDskHpzYkfBQ39ttoRzjpL3xoM8CjWJzf4ysSyjm",
 //     "HmAqmAiqxxTYgMRfaEQwM6Ae4uexLFnRsC6sZWGaEVKc",
@@ -23,15 +23,20 @@ const RPC_URL: &str = "https://api.devnet.solana.com";
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     dotenvy::dotenv().ok();
+    let rpc_url =
+        std::env::var("RPC_URL").unwrap_or_else(|_| "https://api.devnet.solana.com".to_string());
+    let ws_url =
+        std::env::var("WS_URL").unwrap_or_else(|_| "wss://api.devnet.solana.com".to_string());
     let database_url = std::env::var("DATABASE_URL")?;
-    let rpc = RpcClient::new(RPC_URL.to_string());
+    let rpc = RpcClient::new(rpc_url.to_string());
     let db = sqlx::PgPool::connect(&database_url).await?;
     let app = axum::Router::new()
         .route("/wallets/{ata}/movements", axum::routing::get(movements))
         .with_state(db.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
+    let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".to_string());
+    let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
     tokio::spawn(async move { axum::serve(listener, app).await });
-    println!("api on http://127.0.0.1:3000");
+    println!("api on http://{bind_addr}");
 
     let watched_atas: Vec<(String,)> = sqlx::query_as(
         "
@@ -50,7 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut seen: HashSet<(String, String)> = HashSet::new();
 
     loop {
-        let client = match PubsubClient::new(WS_URL).await {
+        let client = match PubsubClient::new(&ws_url).await {
             Ok(c) => c,
             Err(e) => {
                 println!("connect failed: {e}, retrying in {backoff}s");
