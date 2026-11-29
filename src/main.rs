@@ -98,11 +98,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
                 item = all.next() => match item {
                     Some((ata, update)) => {
-                        println!(
-                            "[{}] slot {} sig {} err {:?}",
-                            ata, update.context.slot, update.value.signature, update.value.err
-                        );
-
                         let sig = Signature::from_str(&update.value.signature)?;
 
                         process_signature(&rpc, &db, &sig, &ata, &mut seen).await?;
@@ -229,6 +224,8 @@ async fn process_signature(
         println!("  gave up on {sig}");
         return Ok(());
     };
+
+    println!("[{}] slot {} sig {}", ata, tx.slot, sig);
 
     let Some(meta) = tx.transaction.meta.as_ref() else {
         println!("  no meta for {sig}");
