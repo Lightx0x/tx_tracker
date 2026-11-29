@@ -80,7 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         for (ata,) in &watched_atas {
-            catch_up(&rpc, &db, &ata).await?;
+            catch_up(&rpc, &db, &ata, &mut seen).await?;
         }
 
         println!("waiting...");
@@ -93,14 +93,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tokio::select! {
                 _ = sweep.tick() => {
                     for (ata,) in &watched_atas {
-                        catch_up(&rpc, &db, ata).await?;
+                        catch_up(&rpc, &db, ata, &mut seen).await?;
                     }
                 },
                 item = all.next() => match item {
                     Some((ata, update)) => {
-                        if !seen.insert((update.value.signature.clone(), ata.clone())) {
-                            continue;
-                        }
                         println!(
                             "[{}] slot {} sig {} err {:?}",
                             ata, update.context.slot, update.value.signature, update.value.err
@@ -108,7 +105,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                         let sig = Signature::from_str(&update.value.signature)?;
 
-                        process_signature(&rpc, &db, &sig, &ata).await?;
+                        process_signature(&rpc, &db, &sig, &ata, &mut seen).await?;
                     },
                     None => { println!("stream ended"); break; }
                 },
@@ -201,7 +198,12 @@ async fn process_signature(
     db: &sqlx::PgPool,
     sig: &Signature,
     ata: &str,
+    seen: &mut HashSet<(String, String)>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if !seen.insert((sig.to_string(), ata.to_string())) {
+        return Ok(());
+    }
+
     let tx_config = RpcTransactionConfig {
         encoding: Some(UiTransactionEncoding::Json),
         commitment: Some(CommitmentConfig::finalized()),
@@ -222,6 +224,7 @@ async fn process_signature(
             }
         }
     }
+
     let Some(tx) = fetched else {
         println!("  gave up on {sig}");
         return Ok(());
@@ -272,6 +275,7 @@ async fn catch_up(
     rpc: &RpcClient,
     db: &sqlx::PgPool,
     ata: &str,
+    seen: &mut HashSet<(String, String)>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // last saved signature for this ATA (None if we've never seen it)
     let last_signature: Option<String> = sqlx::query_scalar(
@@ -306,7 +310,7 @@ async fn catch_up(
     // process them oldest first
     for status in missed.iter().rev() {
         let sig = Signature::from_str(&status.signature)?;
-        process_signature(rpc, db, &sig, ata).await?;
+        process_signature(rpc, db, &sig, ata, seen).await?;
     }
     Ok(())
 }
